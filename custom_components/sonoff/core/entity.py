@@ -1,5 +1,7 @@
 import logging
 
+from homeassistant.core import async_get_hass
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC
 from homeassistant.helpers.entity import DeviceInfo, Entity, EntityCategory
 
@@ -38,6 +40,17 @@ NAMES = {
 }
 
 
+def get_via_device_id(did: str) -> str | None:
+    try:
+        hass = async_get_hass()
+        device_registry = dr.async_get(hass)
+        device_entries = device_registry.async_get_devices(identifiers={(DOMAIN, did)})
+        for device_entry in device_entries:
+            return device_entry.id
+    except:  # noqa
+        return None
+
+
 class XEntity(Entity):
     event: bool = False  # if True - skip set_state on entity init
     params: set = {}
@@ -59,8 +72,10 @@ class XEntity(Entity):
             self._attr_unique_id = f"{device['deviceid']}_{self.uid}"
 
             if not self.uid.isdigit():
-                self._attr_entity_category = ENTITY_CATEGORIES.get(self.uid)
-                self._attr_icon = ICONS.get(self.uid)
+                if self.uid in  ENTITY_CATEGORIES and not self.entity_category:
+                    self._attr_entity_category = ENTITY_CATEGORIES.get(self.uid)
+                if self.uid in ICONS and not self.icon:
+                    self._attr_icon = ICONS.get(self.uid)
 
                 s = NAMES.get(self.uid) or self.uid.title().replace("_", " ")
                 self._attr_name = f"{device['name']} {s}"
@@ -74,23 +89,19 @@ class XEntity(Entity):
         deviceid: str = device["deviceid"]
         params: dict = device["params"]
 
-        connections = (
-            {(CONNECTION_NETWORK_MAC, params["staMac"])} if "staMac" in params else None
-        )
-
-        hw_version = device.get("extra", {}).get("uiid")
-        if hw_version is not None:
-            hw_version = str(hw_version)
-
         self._attr_device_info = DeviceInfo(
-            connections=connections,
             identifiers={(DOMAIN, deviceid)},
             manufacturer=device.get("brandName"),
             model=device.get("productModel"),
             name=device["name"],
             sw_version=params.get("fwVersion"),
-            hw_version=hw_version,
         )
+
+        if hw_version := device.get("extra", {}).get("uiid"):
+            self._attr_device_info["hw_version"] = str(hw_version)
+
+        if mac := params.get("staMac"):
+            self._attr_device_info["connections"] = {(CONNECTION_NETWORK_MAC, mac)}
 
         try:
             self.internal_update(None if self.event else params)
@@ -100,7 +111,8 @@ class XEntity(Entity):
         self.async_on_remove(ewelink.dispatcher_connect(deviceid, self.internal_update))
 
         if parent := device.get("parent"):
-            self._attr_device_info["via_device"] = (DOMAIN, parent["deviceid"])
+            if via_device_id := get_via_device_id(parent["deviceid"]):
+                self._attr_device_info["via_device_id"] = via_device_id
             self.async_on_remove(
                 ewelink.dispatcher_connect(
                     parent["deviceid"], self.internal_parent_update
@@ -145,7 +157,7 @@ class XEntity(Entity):
         if led := self.device["params"].get("sledOnline"):
             # device response with current status if we change any param
             await self.ewelink.send(
-                self.device, params_lan={"sledOnline": led}, cmd_lan="sledonline"
+                self.device, params_lan={"sledOnline": led}, cmd_lan="sledOnline"
             )
         else:
             await self.ewelink.send(self.device)
