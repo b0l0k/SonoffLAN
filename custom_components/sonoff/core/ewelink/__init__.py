@@ -17,6 +17,7 @@ LOCAL_TTL = 60
 class XRegistry(XRegistryBase):
     config: dict = None
     task: asyncio.Task | None = None
+    cloud_snapshot_at: float | None = None
 
     def __init__(self, session: ClientSession):
         super().__init__(session)

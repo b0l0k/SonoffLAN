@@ -1,5 +1,6 @@
 import asyncio
 from collections import deque
+from time import monotonic
 
 from homeassistant.components.cover import CoverDeviceClass, CoverEntity
 from homeassistant.exceptions import HomeAssistantError
@@ -259,6 +260,8 @@ class XCover216(XCover):
     _attr_device_class = CoverDeviceClass.GATE
     _attr_is_closed = None
     event = True  # An initial snapshot is not a movement notification.
+    # Bound the gap between the startup REST request and the first WebSocket.
+    _STARTUP_WINDOW = 30
 
     def __init__(self, ewelink: XRegistry, device: dict):
         self._operation = "unknown"
@@ -269,15 +272,33 @@ class XCover216(XCover):
         self._stop_lock = asyncio.Lock()
         self._command_request = 0
         self._cloud_online = ewelink.cloud.online
+        self._startup_position: tuple[float, int] | None = None
         # Bounded replay history, retained across pauses and reconnects. d_seq is
         # opaque: compare equality only, never ordering or device/app clocks.
         self._seen = deque(maxlen=128)
         super().__init__(ewelink, device)
         door = device["params"].get("doorState")
-        if type(door) is int and door in (0, 1):
-            self._attr_is_closed = door == 0
-            if door == 0:
-                self._operation, self._fully_open = "closed", False
+        read_at = ewelink.cloud_snapshot_at
+        overrides = (ewelink.config or {}).get("devices", {}).get(device["deviceid"], {})
+        if (
+            read_at is not None
+            and not {"params", "online", "deviceid"}.intersection(overrides)
+            and device.get("online") is True
+            and type(door) is int
+            and door in (0, 1)
+        ):
+            if self._cloud_online is None:
+                self._startup_position = (read_at, door)
+            elif self._cloud_online:
+                self._apply_startup_position(read_at, door)
+
+    def _apply_startup_position(self, read_at: float, door: int):
+        if not 0 <= monotonic() - read_at <= self._STARTUP_WINDOW:
+            return
+        # A non-closed contact says nothing about movement or full opening.
+        self._attr_is_closed = door == 0
+        if door == 0:
+            self._operation, self._fully_open = "closed", False
 
     @property
     def extra_state_attributes(self):
@@ -301,6 +322,10 @@ class XCover216(XCover):
         # Cloud connection changes already dispatch an update to every entity,
         # including when LAN keeps the device available.
         cloud_online = self.ewelink.cloud.online
+        # Consume exactly once. An intervening update, failed connection or
+        # command invalidates the snapshot, even if the LAN remains available.
+        startup, self._startup_position = self._startup_position, None
+        first_connection = self._cloud_online is None and cloud_online is True
         interrupted = (
             self._cloud_online != cloud_online
             or not self.internal_available()
@@ -309,6 +334,13 @@ class XCover216(XCover):
         self._cloud_online = cloud_online
         if interrupted:
             self._forget_movement()
+        if (
+            startup is not None
+            and first_connection
+            and params is None
+            and self.device.get("online") is True
+        ):
+            self._apply_startup_position(*startup)
         super().internal_update(params)
         if interrupted:
             self._write_state()
@@ -338,6 +370,7 @@ class XCover216(XCover):
         return None
 
     def _command(self, command: str, sequence: str | None) -> bool:
+        self._startup_position = None
         if sequence and not self._remember(("command", sequence, command)):
             return False
         self._revision += 1

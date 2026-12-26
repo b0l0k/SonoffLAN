@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from time import monotonic
 
 import voluptuous as vol
 from homeassistant.components import zeroconf
@@ -242,13 +243,17 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
 
     devices: list[dict] | None = None
+    snapshot_at = None
     store = Store(hass, 1, f"{DOMAIN}/{config_entry.data['username']}.json")
 
     # if auth OK - load devices from cloud
     if registry.cloud.auth:
         try:
             homes = config_entry.options.get("homes")
+            requested_at = monotonic()
             devices = await registry.cloud.get_devices(homes)
+            if devices:
+                snapshot_at = requested_at
             _LOGGER.debug(f"{len(devices)} devices loaded from Cloud")
 
             # store devices to cache
@@ -264,7 +269,13 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     if devices:
         # we need to setup_devices before local.start
         devices = internal_unique_devices(config_entry.entry_id, devices)
-        entities = registry.setup_devices(devices)
+        # Keep provenance out of the cache and device configuration. Only the
+        # entities created from this successful cloud read can use its time.
+        registry.cloud_snapshot_at = snapshot_at
+        try:
+            entities = registry.setup_devices(devices)
+        finally:
+            registry.cloud_snapshot_at = None
     else:
         entities = None
 

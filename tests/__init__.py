@@ -1,5 +1,6 @@
 import asyncio
 import threading
+from time import monotonic
 from typing import List
 
 from homeassistant.config_entries import HomeAssistant  # fix circular import
@@ -50,6 +51,7 @@ def init(device: dict, config: dict = None) -> (XRegistry, List[XEntity]):
 
     reg = DummyRegistry()
     reg.cloud.online = True
+    reg.cloud_snapshot_at = monotonic()
     reg.config = config
     reg.dispatcher_connect(SIGNAL_ADD_ENTITIES, lambda x: entities.extend(x))
     entities += reg.setup_devices(devices)
